@@ -384,6 +384,25 @@ if ($a) {
             db()->prepare('UPDATE rules SET active = 1 - active WHERE id = ?')->execute([(int)($_POST['id'] ?? 0)]);
             redirect(back_url());
 
+        case 'post_exclude':
+        case 'post_include':
+            $pg = get_page((string)($_POST['page_id'] ?? ''));
+            if (!$pg) redirect('?');
+            $pid = trim((string)($_POST['post_id'] ?? ''));
+            // accept a pasted link or a bare number as well as a full id
+            if (preg_match('~(?:/posts/|/videos/|/reel/|story_fbid=|fbid=|/permalink/)(\d{6,})~', $pid, $m)) $pid = $m[1];
+            if (preg_match('/^\d+$/', $pid)) $pid = $pg['id'] . '_' . $pid;
+            if (!preg_match('/^\d+_\d+$/', $pid)) { flash('الرابط ده مش واضح — اختار البوست من القايمة', 'err'); redirect(back_url()); }
+            if ($a === 'post_exclude') {
+                db_run('INSERT OR REPLACE INTO excluded_posts (page_id, post_id, label, created_at) VALUES (?, ?, ?, ?)',
+                    [$pg['id'], $pid, mb_substr(trim((string)($_POST['label'] ?? '')), 0, 80) ?: 'بوست ' . $pid, now()]);
+                flash('🚫 خلاص، الردود العامة مش هترد على البوست ده');
+            } else {
+                db_run('DELETE FROM excluded_posts WHERE page_id = ? AND post_id = ?', [$pg['id'], $pid]);
+                flash('✅ رجعت الردود العامة تشتغل على البوست ده');
+            }
+            redirect(back_url());
+
         case 'rule_delete':
             db()->prepare('DELETE FROM rules WHERE id = ?')->execute([(int)($_POST['id'] ?? 0)]);
             db()->prepare('DELETE FROM jobs WHERE rule_id = ?')->execute([(int)($_POST['id'] ?? 0)]);
@@ -552,6 +571,8 @@ case 'page':
         <form method="post"><?= csrf_field() ?><input type="hidden" name="a" value="page_toggle"><input type="hidden" name="id" value="<?= h($pg['id']) ?>"><input type="hidden" name="back" value="<?= h($back) ?>">
           <button class="btn <?= (int)$pg['active'] === 1 ? 'red' : '' ?>"><?= (int)$pg['active'] === 1 ? 'إيقاف الصفحة' : 'تفعيل الصفحة' ?></button></form>
         <a class="btn sec" href="?p=rule&page=<?= urlencode($pg['id']) ?>">＋ قاعدة رد جديدة</a>
+        <?php $st = db()->prepare('SELECT COUNT(*) FROM excluded_posts WHERE page_id = ?'); $st->execute([$pg['id']]); $nEx = (int)fetch_col($st); ?>
+        <a class="btn sec" href="?p=posts&page=<?= urlencode($pg['id']) ?>">🚫 بوستات مستثناة<?= $nEx ? " ($nEx)" : '' ?></a>
       </div>
     </div>
     <div class="card">
@@ -592,6 +613,60 @@ case 'page':
       <table class="log"><tr class="hd"><th>الوقت</th><th>صاحب الكومنت</th><th>الكومنت</th><th>كومنت</th><th>رسالة</th></tr>
       <?php foreach ($logs as $l): ?><tr><td class="when" style="white-space:nowrap"><?= h(fmt_time($l['created_at'])) ?></td><td class="who"><?= h($l['from_name'] ?: '—') ?></td><td class="msg"><div class="clip"><?= h($l['message']) ?></div><?php if ($l['error']): ?><div class="muted" style="color:var(--bad)"><?= h($l['error']) ?></div><?php endif; ?></td><td class="st" data-l="كومنت"><?= status_badge($l['comment_status']) ?></td><td class="st" data-l="رسالة"><?= status_badge($l['dm_status']) . images_badge($l['images_status'] ?? null) ?></td></tr><?php endforeach; ?>
       </table><?php endif; ?>
+    </div>
+    <?php bottom(); break;
+
+/* ---------- Posts: switch the page-wide rules off for chosen posts ---------- */
+case 'posts':
+    $pg = get_page((string)($_GET['page'] ?? ''));
+    if (!$pg) redirect('?');
+    $st = db()->prepare('SELECT * FROM excluded_posts WHERE page_id = ? ORDER BY created_at DESC'); $st->execute([$pg['id']]);
+    $ex = []; foreach ($st->fetchAll() as $e) $ex[$e['post_id']] = $e;
+    $list = []; $err = null;
+    foreach (['published_posts' => 50, 'ads_posts' => 25] as $edge => $lim) {
+        $q = ['fields' => 'id,message,created_time,full_picture', 'limit' => $lim];
+        if ($edge === 'ads_posts') $q['include_inline_create'] = 'true';
+        $res = graph('GET', $pg['id'] . '/' . $edge, $q, $pg['token']);
+        if (gerr($res)) { if ($edge === 'published_posts') $err = gerr($res); continue; }
+        foreach ($res['data'] ?? [] as $x) if (!isset($list[$x['id']])) $list[$x['id']] = $x + ['ad' => $edge === 'ads_posts'];
+    }
+    uasort($list, fn($a, $b) => strcmp((string)($b['created_time'] ?? ''), (string)($a['created_time'] ?? '')));
+    $back = '?p=posts&page=' . urlencode($pg['id']);
+    $btn = function (string $pid, string $label) use ($pg, $back, $ex): string {
+        $on = isset($ex[$pid]);
+        return '<form method="post" style="margin:0">' . csrf_field() . '<input type="hidden" name="a" value="' . ($on ? 'post_include' : 'post_exclude') . '"><input type="hidden" name="page_id" value="' . h($pg['id']) . '"><input type="hidden" name="post_id" value="' . h($pid) . '"><input type="hidden" name="label" value="' . h($label) . '"><input type="hidden" name="back" value="' . h($back) . '">'
+            . '<button class="btn sm ' . ($on ? 'sec' : 'red') . '">' . ($on ? '✅ رجّع الردود العامة' : '🚫 وقف الردود العامة') . '</button></form>';
+    };
+    top('بوستات مستثناة · ' . $pg['name']); ?>
+    <p><a href="?p=page&id=<?= urlencode($pg['id']) ?>">→ <?= h($pg['name']) ?></a></p>
+    <h1>🚫 بوستات مستثناة من الردود العامة</h1>
+    <p class="muted">أي بوست تدوس عليه "وقف الردود العامة"، قواعد "كل البوستات" مش هترد على أي كومنت فيه. لو عامل للبوست ده قاعدة خاصة بيه هو، هتفضل شغالة عادي.</p>
+    <?php if ($ex): ?>
+    <div class="card">
+      <h2>مستثناة دلوقتي (<?= count($ex) ?>)</h2>
+      <?php foreach ($ex as $pid => $e): ?>
+        <div class="row" style="justify-content:space-between;border-top:1px solid var(--line);padding:8px 0">
+          <div style="min-width:0;flex:1"><strong class="clip" style="display:block"><?= h($e['label']) ?></strong><span class="muted" dir="ltr"><?= h($pid) ?></span></div>
+          <?= $btn($pid, (string)$e['label']) ?>
+        </div>
+      <?php endforeach; ?>
+    </div>
+    <?php endif; ?>
+    <div class="card">
+      <h2>بوستات الصفحة</h2>
+      <?php if ($err): ?><p class="flash err">مقدرتش أجيب البوستات: <?= h($err) ?></p><?php endif; ?>
+      <?php foreach ($list as $pid => $x): $lbl = mb_substr(trim(preg_replace('/\s+/u', ' ', (string)($x['message'] ?? ''))), 0, 80) ?: 'بوست بدون كلام'; ?>
+        <div class="row" style="gap:10px;border-top:1px solid var(--line);padding:8px 0;flex-wrap:nowrap<?= isset($ex[$pid]) ? ';opacity:.6' : '' ?>">
+          <?php if (!empty($x['full_picture'])): ?><img src="<?= h($x['full_picture']) ?>" alt="" loading="lazy" style="width:52px;height:52px;object-fit:cover;border-radius:8px;flex:none" onerror="this.remove()"><?php endif; ?>
+          <div style="min-width:0;flex:1"><div class="clip"><?= h($lbl) ?></div>
+            <span class="muted"><?= h(fmt_time(isset($x['created_time']) ? gmdate('Y-m-d H:i:s', strtotime($x['created_time'])) : null)) ?><?= $x['ad'] ? ' · 📣 إعلان' : '' ?><?= isset($ex[$pid]) ? ' · 🚫 مستثنى' : '' ?></span></div>
+          <div style="flex:none"><?= $btn($pid, $lbl) ?></div>
+        </div>
+      <?php endforeach; ?>
+      <details style="margin-top:12px"><summary>البوست مش في القايمة؟ حط الرابط أو الـ ID</summary>
+        <form method="post" class="row" style="margin-top:8px"><?= csrf_field() ?><input type="hidden" name="a" value="post_exclude"><input type="hidden" name="page_id" value="<?= h($pg['id']) ?>"><input type="hidden" name="back" value="<?= h($back) ?>">
+          <input type="text" name="post_id" dir="ltr" placeholder="https://facebook.com/.../posts/123... أو الـ ID" style="flex:1;min-width:200px"><button class="btn red sm">🚫 وقف الردود العامة</button></form>
+      </details>
     </div>
     <?php bottom(); break;
 

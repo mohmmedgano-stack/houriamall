@@ -33,6 +33,8 @@ function db(): PDO {
         id INTEGER PRIMARY KEY AUTOINCREMENT, rule_id INTEGER, status TEXT, after_cursor TEXT,
         seen INTEGER DEFAULT 0, done INTEGER DEFAULT 0, dup INTEGER DEFAULT 0, nomatch INTEGER DEFAULT 0, fail INTEGER DEFAULT 0,
         error TEXT, created_at TEXT, updated_at TEXT)");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS excluded_posts (
+        page_id TEXT, post_id TEXT, label TEXT, created_at TEXT, PRIMARY KEY (page_id, post_id))");
     $cols = array_column($pdo->query('PRAGMA table_info(rules)')->fetchAll(), 'name');
     if (!in_array('mention_user', $cols, true)) $pdo->exec("ALTER TABLE rules ADD COLUMN mention_user INTEGER DEFAULT 0");
     if (!in_array('fallback_replies', $cols, true)) $pdo->exec("ALTER TABLE rules ADD COLUMN fallback_replies TEXT");
@@ -262,8 +264,16 @@ function keywords_of(?string $k): array {
     return array_values(array_filter(array_map('trim', preg_split('/[,،\n]+/u', (string)$k) ?: []), fn($x) => $x !== ''));
 }
 
+/** Posts the user switched off for the page-wide ("all posts") rules. */
+function post_excluded(string $pageId, string $postId): bool {
+    $st = db()->prepare('SELECT 1 FROM excluded_posts WHERE page_id = ? AND post_id = ?');
+    $st->execute([$pageId, $postId]);
+    return (bool)fetch_col($st);
+}
+
 function find_rule(string $pageId, string $postId, string $message): ?array {
-    $st = db()->prepare("SELECT * FROM rules WHERE page_id = ? AND active = 1 AND (post_id = ? OR ((post_id = '' OR post_id IS NULL) AND COALESCE(wait_next, 0) = 0))");
+    $general = post_excluded($pageId, $postId) ? '' : " OR ((post_id = '' OR post_id IS NULL) AND COALESCE(wait_next, 0) = 0)";
+    $st = db()->prepare("SELECT * FROM rules WHERE page_id = ? AND active = 1 AND (post_id = ?$general)");
     $st->execute([$pageId, $postId]);
     $rules = $st->fetchAll();
     $score = fn($r) => (($r['post_id'] === $postId) ? 0 : 2) + (($r['match_mode'] === 'keywords') ? 0 : 1);
