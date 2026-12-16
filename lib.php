@@ -264,6 +264,27 @@ function keywords_of(?string $k): array {
     return array_values(array_filter(array_map('trim', preg_split('/[,،\n]+/u', (string)$k) ?: []), fn($x) => $x !== ''));
 }
 
+/**
+ * The page's reels, shaped like posts (id = PAGEID_POSTID, message = caption).
+ * Facebook leaves reels out of /posts and /published_posts, so they are fetched from /video_reels.
+ */
+function page_reels(array $pg, int $max = 50): array {
+    $out = []; $after = null;
+    do {
+        $q = ['fields' => 'id,description,created_time,post_id,picture', 'limit' => 50];
+        if ($after) $q['after'] = $after;
+        $res = graph('GET', $pg['id'] . '/video_reels', $q, $pg['token']);
+        if (gerr($res)) break;
+        foreach ($res['data'] ?? [] as $v) {
+            if (empty($v['post_id'])) continue;
+            $out[] = ['id' => $pg['id'] . '_' . $v['post_id'], 'message' => (string)($v['description'] ?? ''),
+                'created_time' => $v['created_time'] ?? null, 'full_picture' => $v['picture'] ?? '', 'reel' => true];
+        }
+        $after = isset($res['paging']['next']) ? ($res['paging']['cursors']['after'] ?? null) : null;
+    } while ($after && count($out) < $max);
+    return $out;
+}
+
 /** Posts the user switched off for the page-wide ("all posts") rules. */
 function post_excluded(string $pageId, string $postId): bool {
     $st = db()->prepare('SELECT 1 FROM excluded_posts WHERE page_id = ? AND post_id = ?');
@@ -773,6 +794,7 @@ function check_waiting_rules(): void {
             }
             $after = $res['paging']['cursors']['after'] ?? null;
         } while (!$older && $after && isset($res['paging']['next']) && ++$guard < 8);
+        foreach (page_reels($pg, 50) as $rl) if ($rl['created_time'] && strtotime($rl['created_time']) >= $since) $fresh[] = $rl;   // reels aren't in published_posts
         if (!$fresh) continue;
         usort($fresh, fn($a, $b) => strcmp($a['created_time'], $b['created_time']));   // oldest first: each rule gets the first post that fits it
         foreach ($fresh as $p) {

@@ -630,6 +630,7 @@ case 'posts':
         if (gerr($res)) { if ($edge === 'published_posts') $err = gerr($res); continue; }
         foreach ($res['data'] ?? [] as $x) if (!isset($list[$x['id']])) $list[$x['id']] = $x + ['ad' => $edge === 'ads_posts'];
     }
+    foreach (page_reels($pg, 50) as $x) if (!isset($list[$x['id']])) $list[$x['id']] = $x + ['ad' => false];
     uasort($list, fn($a, $b) => strcmp((string)($b['created_time'] ?? ''), (string)($a['created_time'] ?? '')));
     $back = '?p=posts&page=' . urlencode($pg['id']);
     $btn = function (string $pid, string $label) use ($pg, $back, $ex): string {
@@ -659,7 +660,7 @@ case 'posts':
         <div class="row" style="gap:10px;border-top:1px solid var(--line);padding:8px 0;flex-wrap:nowrap<?= isset($ex[$pid]) ? ';opacity:.6' : '' ?>">
           <?php if (!empty($x['full_picture'])): ?><img src="<?= h($x['full_picture']) ?>" alt="" loading="lazy" style="width:52px;height:52px;object-fit:cover;border-radius:8px;flex:none" onerror="this.remove()"><?php endif; ?>
           <div style="min-width:0;flex:1"><div class="clip"><?= h($lbl) ?></div>
-            <span class="muted"><?= h(fmt_time(isset($x['created_time']) ? gmdate('Y-m-d H:i:s', strtotime($x['created_time'])) : null)) ?><?= $x['ad'] ? ' · 📣 إعلان' : '' ?><?= isset($ex[$pid]) ? ' · 🚫 مستثنى' : '' ?></span></div>
+            <span class="muted"><?= h(fmt_time(isset($x['created_time']) ? gmdate('Y-m-d H:i:s', strtotime($x['created_time'])) : null)) ?><?= $x['ad'] ? ' · 📣 إعلان' : '' ?><?= !empty($x['reel']) ? ' · 🎬 ريلز' : '' ?><?= isset($ex[$pid]) ? ' · 🚫 مستثنى' : '' ?></span></div>
           <div style="flex:none"><?= $btn($pid, $lbl) ?></div>
         </div>
       <?php endforeach; ?>
@@ -786,6 +787,7 @@ case 'rule':
     foreach ($pub as $x) if (!isset($posts[$x['id']])) $posts[$x['id']] = $x + ['kind' => 'pub'];
     [$ads] = $fetch_all('ads_posts', ['fields' => 'id,message,created_time,full_picture', 'include_inline_create' => 'true'], 60);
     foreach ($ads as $x) if (!isset($posts[$x['id']])) $posts[$x['id']] = $x + ['kind' => 'ad'];
+    foreach (page_reels($pg, 60) as $x) if (!isset($posts[$x['id']])) $posts[$x['id']] = $x + ['kind' => 'pub'];   // reels live outside /posts
     $inList = isset($posts[$r['post_id']]);
 
     top($id ? 'تعديل قاعدة' : 'قاعدة جديدة'); ?>
@@ -812,11 +814,12 @@ case 'rule':
             $mkopt = function (string $pid, array $x, string $kind) use ($r): string {
                 $txt = trim(preg_replace('/\s+/u', ' ', (string)($x['message'] ?? ''))); $txt = $txt !== '' ? mb_substr($txt, 0, 70) : 'بوست بدون نص';
                 $when = $kind === 'sched' ? fmt_time(gmdate('Y-m-d H:i:s', (int)($x['scheduled_publish_time'] ?? 0))) : substr((string)($x['created_time'] ?? ''), 0, 10);
-                $lbl = ($kind === 'sched' ? '⏰ ' . $when . ' · ' : ($kind === 'ad' ? '[إعلان] ' : '')) . $txt . ($kind !== 'sched' ? ' · ' . $when : '');
+                $lbl = ($kind === 'sched' ? '⏰ ' . $when . ' · ' : ($kind === 'ad' ? '[إعلان] ' : (!empty($x['reel']) ? '🎬 ' : ''))) . $txt . ($kind !== 'sched' ? ' · ' . $when : '');
                 return '<option value="' . h($pid) . '" data-label="' . h($lbl) . '" data-img="' . h($x['full_picture'] ?? '') . '"' . ($r['post_id'] === $pid ? ' selected' : '') . '>' . h($lbl) . '</option>';
             };
             $schedPosts = array_filter($posts, fn($x) => $x['kind'] === 'sched');
             $pubPosts   = array_filter($posts, fn($x) => $x['kind'] === 'pub');
+            uasort($pubPosts, fn($a, $b) => strcmp((string)($b['created_time'] ?? ''), (string)($a['created_time'] ?? '')));   // newest first, reels mixed in
             $adPosts    = array_filter($posts, fn($x) => $x['kind'] === 'ad');
             $startTab   = (isset($posts[$r['post_id']]) && $posts[$r['post_id']]['kind'] === 'sched') ? 'sched' : 'pub';
           ?>
